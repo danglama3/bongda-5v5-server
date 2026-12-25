@@ -77,7 +77,8 @@ function createRoom(roomId) {
     mentality: { blue: 'balance', red: 'balance' },
     phase: 'PLAY',
     setPieceText: '',
-    pauseTimer: 0
+    pauseTimer: 0,
+    stuckTimer: 0
   };
   return rooms[roomId];
 }
@@ -149,6 +150,7 @@ function resetPositions(room) {
   room.ball.vx = 0;
   room.ball.vy = 0;
   room.ball.lastTouchTeam = null;
+  room.stuckTimer = 0;
 }
 
 io.on('connection', (socket) => {
@@ -237,6 +239,33 @@ setInterval(() => {
 
     const ball = room.ball;
 
+    // Chọn 1 bot gần bóng nhất mỗi đội để áp sát (tránh chụm 1 cục)
+    const chaser = { blue: null, red: null };
+    ['blue', 'red'].forEach(team => {
+      const bots = room.entities.filter(e => e.team === team && !e.socketId && e.role !== 'GK');
+      bots.sort((a, b) => Math.hypot(a.x - ball.x, a.y - ball.y) - Math.hypot(b.x - ball.x, b.y - ball.y));
+      if (bots[0]) chaser[team] = bots[0].id;
+    });
+
+    // Chống bóng kẹt góc chết
+    const nearCorner =
+      (ball.x < FIELD_L + 38 || ball.x > FIELD_R - 38) &&
+      (ball.y < FIELD_T + 38 || ball.y > FIELD_B - 38);
+    const ballSpeed = Math.hypot(ball.vx, ball.vy);
+    if (nearCorner && ballSpeed < 1.6) {
+      room.stuckTimer += DT;
+      if (room.stuckTimer > 1.2) {
+        const toCenterX = W / 2 - ball.x;
+        const toCenterY = H / 2 - ball.y;
+        const len = Math.hypot(toCenterX, toCenterY) || 1;
+        ball.vx = (toCenterX / len) * 6.5;
+        ball.vy = (toCenterY / len) * 6.5;
+        room.stuckTimer = 0;
+      }
+    } else {
+      room.stuckTimer = 0;
+    }
+
     room.entities.forEach(p => {
       const targetHomeX = getTargetHomeX(room, p);
 
@@ -285,30 +314,31 @@ setInterval(() => {
 
         if (p.role === 'GK') {
           ty = Math.max(GOAL_TOP + 16, Math.min(GOAL_BOTTOM - 16, ball.y));
-        } else if (dBall < 145) {
+        } else if (chaser[p.team] === p.id && dBall < 240) {
           tx = ball.x;
           ty = ball.y;
         } else {
-          tx = targetHomeX + (ball.x - W / 2) * 0.22;
-          ty = p.homeY + (ball.y - H / 2) * 0.22;
+          tx = targetHomeX + (ball.x - W / 2) * 0.18;
+          ty = p.homeY + (ball.y - H / 2) * 0.18;
         }
 
         const dx = tx - p.x;
         const dy = ty - p.y;
         const d = Math.hypot(dx, dy);
-        if (d > 5) {
-          p.vx = (dx / d) * (p.speed * 0.78);
-          p.vy = (dy / d) * (p.speed * 0.78);
+        if (d > 8) {
+          p.vx = (dx / d) * (p.speed * 0.72);
+          p.vy = (dy / d) * (p.speed * 0.72);
         } else {
-          p.vx *= 0.72;
-          p.vy *= 0.72;
+          p.vx *= 0.7;
+          p.vy *= 0.7;
         }
 
-        if (dBall < p.r + ball.r + 4) {
-          const targetGoalX = p.team === 'blue' ? FIELD_R : FIELD_L;
-          const ang = Math.atan2(H / 2 - ball.y + (Math.random() - 0.5) * 60, targetGoalX - ball.x);
-          ball.vx = Math.cos(ang) * 7.5;
-          ball.vy = Math.sin(ang) * 7.5;
+        if (dBall < p.r + ball.r + 5) {
+          const aimX = p.team === 'blue' ? FIELD_R : FIELD_L;
+          const aimY = H / 2 + (Math.random() - 0.5) * 90;
+          const ang = Math.atan2(aimY - ball.y, aimX - ball.x);
+          ball.vx = Math.cos(ang) * 8.5;
+          ball.vy = Math.sin(ang) * 8.5;
           ball.lastTouchTeam = p.team;
         }
       }
@@ -324,9 +354,9 @@ setInterval(() => {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const d = Math.hypot(dx, dy);
-        const min = a.r + b.r;
+        const min = a.r + b.r + 4;
         if (d < min && d > 0) {
-          const ov = (min - d) / 2;
+          const ov = (min - d) * 0.65;
           a.x -= (dx / d) * ov; a.y -= (dy / d) * ov;
           b.x += (dx / d) * ov; b.y += (dy / d) * ov;
         }

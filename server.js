@@ -120,7 +120,15 @@ io.on('connection', (socket) => {
     const room = rooms[socket.data.roomId];
     if (!room) return;
     const p = room.entities.find(e => e.id === socket.data.entityId);
-    if (p) p.input = input;
+    if (p && input) {
+      p.input = {
+        up: Boolean(input.up),
+        down: Boolean(input.down),
+        left: Boolean(input.left),
+        right: Boolean(input.right),
+        kick: Boolean(input.kick)
+      };
+    }
   });
 
   socket.on('resetMatch', () => {
@@ -144,10 +152,13 @@ io.on('connection', (socket) => {
   });
 });
 
+const TICK_RATE = 30;
+const DT = 1 / TICK_RATE;
+
 setInterval(() => {
   Object.values(rooms).forEach(room => {
     if (room.pauseTimer > 0) {
-      room.pauseTimer -= 1 / 60;
+      room.pauseTimer -= DT;
       if (room.pauseTimer <= 0) {
         if (room.phase === 'GOAL') resetPositions(room);
         room.phase = 'PLAY';
@@ -161,8 +172,8 @@ setInterval(() => {
 
     room.entities.forEach(p => {
       if (p.socketId) {
-        let dx = (p.input.right ? 1 : 0) - (p.input.left ? 1 : 0);
-        let dy = (p.input.down ? 1 : 0) - (p.input.up ? 1 : 0);
+        const dx = (p.input.right ? 1 : 0) - (p.input.left ? 1 : 0);
+        const dy = (p.input.down ? 1 : 0) - (p.input.up ? 1 : 0);
         if (dx || dy) {
           const len = Math.hypot(dx, dy);
           p.vx = (dx / len) * p.speed;
@@ -217,8 +228,8 @@ setInterval(() => {
         }
       }
 
-      p.x = Math.max(16, Math.min(W - 16, p.x + p.vx));
-      p.y = Math.max(16, Math.min(H - 16, p.y + p.vy));
+      p.x = Math.max(FIELD_L + p.r, Math.min(FIELD_R - p.r, p.x + p.vx));
+      p.y = Math.max(FIELD_T + p.r, Math.min(FIELD_B - p.r, p.y + p.vy));
     });
 
     for (let i = 0; i < room.entities.length; i++) {
@@ -258,23 +269,25 @@ setInterval(() => {
     ball.vx *= 0.985;
     ball.vy *= 0.985;
 
+    // Bật tường biên ngang, không đá biên
     if (ball.y - ball.r < FIELD_T) {
-      triggerOut(room, ball.x, FIELD_T + 14, 'ĐÁ BIÊN');
+      ball.y = FIELD_T + ball.r;
+      ball.vy = Math.abs(ball.vy) * 0.85;
     } else if (ball.y + ball.r > FIELD_B) {
-      triggerOut(room, ball.x, FIELD_B - 14, 'ĐÁ BIÊN');
+      ball.y = FIELD_B - ball.r;
+      ball.vy = -Math.abs(ball.vy) * 0.85;
     }
 
+    // Bàn thắng hoặc bật tường hai đầu sân
     if (ball.x - ball.r < FIELD_L) {
       if (ball.y > GOAL_TOP && ball.y < GOAL_BOTTOM) {
         room.score.red++;
         room.phase = 'GOAL';
         room.setPieceText = 'VÀOOO! ĐỘI ĐỎ GHI BÀN';
         room.pauseTimer = 1.6;
-      } else if (ball.lastTouchTeam === 'blue') {
-        const cornerY = ball.y < H / 2 ? FIELD_T + 12 : FIELD_B - 12;
-        triggerOut(room, FIELD_L + 12, cornerY, 'PHẠT GÓC (ĐỘI ĐỎ)');
       } else {
-        triggerOut(room, FIELD_L + 55, H / 2, 'PHÁT BÓNG LÊN (ĐỘI XANH)');
+        ball.x = FIELD_L + ball.r;
+        ball.vx = Math.abs(ball.vx) * 0.85;
       }
     } else if (ball.x + ball.r > FIELD_R) {
       if (ball.y > GOAL_TOP && ball.y < GOAL_BOTTOM) {
@@ -282,27 +295,15 @@ setInterval(() => {
         room.phase = 'GOAL';
         room.setPieceText = 'VÀOOO! ĐỘI XANH GHI BÀN';
         room.pauseTimer = 1.6;
-      } else if (ball.lastTouchTeam === 'red') {
-        const cornerY = ball.y < H / 2 ? FIELD_T + 12 : FIELD_B - 12;
-        triggerOut(room, FIELD_R - 12, cornerY, 'PHẠT GÓC (ĐỘI XANH)');
       } else {
-        triggerOut(room, FIELD_R - 55, H / 2, 'PHÁT BÓNG LÊN (ĐỘI ĐỎ)');
+        ball.x = FIELD_R - ball.r;
+        ball.vx = -Math.abs(ball.vx) * 0.85;
       }
     }
 
     io.to(room.id).emit('state', packState(room));
   });
-}, 1000 / 60);
-
-function triggerOut(room, newX, newY, text) {
-  room.ball.x = Math.max(FIELD_L + 12, Math.min(FIELD_R - 12, newX));
-  room.ball.y = Math.max(FIELD_T + 12, Math.min(FIELD_B - 12, newY));
-  room.ball.vx = 0;
-  room.ball.vy = 0;
-  room.phase = 'OUT';
-  room.setPieceText = text;
-  room.pauseTimer = 1.0;
-}
+}, 1000 / TICK_RATE);
 
 function packState(room) {
   return {

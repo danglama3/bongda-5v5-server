@@ -39,12 +39,17 @@ const SPAWNS = {
   ]
 };
 
-function createRoom(roomId) {
-  const bots = [];
+const MENT_OFFSET = {
+  defense: -115,
+  balance: 0,
+  attack: 125
+};
 
+function createRoom(roomId) {
+  const entities = [];
   ['blue', 'red'].forEach(team => {
     SPAWNS[team].forEach((sp, idx) => {
-      bots.push({
+      entities.push({
         id: `${team}_${idx}`,
         team,
         slot: idx,
@@ -57,22 +62,19 @@ function createRoom(roomId) {
         vx: 0,
         vy: 0,
         r: 16,
-        speed: sp.role === 'GK' ? 3.2 : 3.5,
+        speed: sp.role === 'GK' ? 3.3 : 3.7,
         socketId: null,
-        input: { up: false, down: false, left: false, right: false, kick: false }
+        input: { up: false, down: false, left: false, right: false, kick: false, pass: false }
       });
     });
   });
 
   rooms[roomId] = {
     id: roomId,
-    entities: bots,
-    ball: {
-      x: W / 2, y: H / 2, vx: 0, vy: 0, r: 9,
-      lastTouchTeam: null
-    },
+    entities,
+    ball: { x: W / 2, y: H / 2, vx: 0, vy: 0, r: 9, lastTouchTeam: null },
     score: { blue: 0, red: 0 },
-    timeLeft: 180,
+    mentality: { blue: 'balance', red: 'balance' },
     phase: 'PLAY',
     setPieceText: '',
     pauseTimer: 0
@@ -80,62 +82,127 @@ function createRoom(roomId) {
   return rooms[roomId];
 }
 
-function resetPositions(room, kickOffBall = true) {
+function getTargetHomeX(room, p) {
+  if (p.role === 'GK') return p.homeX;
+  const dir = p.team === 'blue' ? 1 : -1;
+  const offset = (MENT_OFFSET[room.mentality[p.team]] || 0) * dir;
+  return Math.max(FIELD_L + 60, Math.min(FIELD_R - 60, p.homeX + offset));
+}
+
+function findTeammateToPass(room, passer) {
+  const mates = room.entities.filter(e => e.team === passer.team && e.id !== passer.id);
+  if (!mates.length) return null;
+
+  const dirX = (passer.input.right ? 1 : 0) - (passer.input.left ? 1 : 0);
+  const dirY = (passer.input.down ? 1 : 0) - (passer.input.up ? 1 : 0);
+  const hasDir = dirX !== 0 || dirY !== 0;
+
+  let best = null;
+  let bestScore = Infinity;
+
+  for (const m of mates) {
+    const dx = m.x - passer.x;
+    const dy = m.y - passer.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 20) continue;
+
+    if (hasDir) {
+      const len = Math.hypot(dirX, dirY);
+      const dot = (dx / dist) * (dirX / len) + (dy / dist) * (dirY / len);
+      if (dot < 0.1) continue;
+      const score = dist / (dot + 0.35);
+      if (score < bestScore) { bestScore = score; best = m; }
+    } else if (dist < bestScore) {
+      bestScore = dist;
+      best = m;
+    }
+  }
+  return best || mates[0];
+}
+
+function switchPlayer(room, socket, current) {
+  const ball = room.ball;
+  const candidates = room.entities
+    .filter(e => e.team === current.team && e.id !== current.id && (!e.socketId || e.socketId === socket.id))
+    .sort((a, b) => Math.hypot(a.x - ball.x, a.y - ball.y) - Math.hypot(b.x - ball.x, b.y - ball.y));
+
+  const next = candidates[0];
+  if (!next) return;
+
+  current.socketId = null;
+  current.input = { up: false, down: false, left: false, right: false, kick: false, pass: false };
+
+  next.socketId = socket.id;
+  socket.data.entityId = next.id;
+  socket.emit('joined', { entityId: next.id, team: next.team, num: next.num, roomId: room.id });
+}
+
+function resetPositions(room) {
   room.entities.forEach(p => {
     p.x = p.homeX;
     p.y = p.homeY;
     p.vx = 0;
     p.vy = 0;
   });
-  if (kickOffBall) {
-    room.ball.x = W / 2;
-    room.ball.y = H / 2;
-    room.ball.vx = 0;
-    room.ball.vy = 0;
-    room.ball.lastTouchTeam = null;
-  }
+  room.ball.x = W / 2;
+  room.ball.y = H / 2;
+  room.ball.vx = 0;
+  room.ball.vy = 0;
+  room.ball.lastTouchTeam = null;
 }
 
 io.on('connection', (socket) => {
   socket.on('joinRoom', ({ roomId, team }) => {
-    if (!roomId) roomId = 'default';
+    roomId = (roomId || 'default').trim() || 'default';
     if (!rooms[roomId]) createRoom(roomId);
     const room = rooms[roomId];
 
     let chosen = room.entities.find(p => p.team === team && !p.socketId);
     if (!chosen) chosen = room.entities.find(p => !p.socketId);
+    if (!chosen) return socket.emit('roomFull');
 
-    if (chosen) {
-      chosen.socketId = socket.id;
-      socket.join(roomId);
-      socket.data.roomId = roomId;
-      socket.data.entityId = chosen.id;
-      socket.emit('joined', { entityId: chosen.id, team: chosen.team, num: chosen.num, roomId });
-    } else {
-      socket.emit('roomFull');
-    }
+    chosen.socketId = socket.id;
+    socket.join(roomId);
+    socket.data.roomId = roomId;
+    socket.data.entityId = chosen.id;
+    socket.emit('joined', { entityId: chosen.id, team: chosen.team, num: chosen.num, roomId });
   });
 
   socket.on('input', (input) => {
     const room = rooms[socket.data.roomId];
+    if (!room || !input) return;
+    const p = room.entities.find(e => e.id === socket.data.entityId);
+    if (!p) return;
+    p.input = {
+      up: Boolean(input.up),
+      down: Boolean(input.down),
+      left: Boolean(input.left),
+      right: Boolean(input.right),
+      kick: Boolean(input.kick),
+      pass: Boolean(input.pass)
+    };
+  });
+
+  socket.on('switchPlayer', () => {
+    const room = rooms[socket.data.roomId];
     if (!room) return;
     const p = room.entities.find(e => e.id === socket.data.entityId);
-    if (p && input) {
-      p.input = {
-        up: Boolean(input.up),
-        down: Boolean(input.down),
-        left: Boolean(input.left),
-        right: Boolean(input.right),
-        kick: Boolean(input.kick)
-      };
-    }
+    if (p) switchPlayer(room, socket, p);
+  });
+
+  socket.on('setMentality', (mode) => {
+    const room = rooms[socket.data.roomId];
+    if (!room || !['defense', 'balance', 'attack'].includes(mode)) return;
+    const p = room.entities.find(e => e.id === socket.data.entityId);
+    if (!p) return;
+    room.mentality[p.team] = mode;
   });
 
   socket.on('resetMatch', () => {
     const room = rooms[socket.data.roomId];
     if (!room) return;
     room.score = { blue: 0, red: 0 };
-    room.timeLeft = 180;
+    room.mentality = { blue: 'balance', red: 'balance' };
     room.phase = 'PLAY';
     room.setPieceText = '';
     resetPositions(room);
@@ -147,7 +214,7 @@ io.on('connection', (socket) => {
     const p = room.entities.find(e => e.id === socket.data.entityId);
     if (p) {
       p.socketId = null;
-      p.input = { up: false, down: false, left: false, right: false, kick: false };
+      p.input = { up: false, down: false, left: false, right: false, kick: false, pass: false };
     }
   });
 });
@@ -171,6 +238,8 @@ setInterval(() => {
     const ball = room.ball;
 
     room.entities.forEach(p => {
+      const targetHomeX = getTargetHomeX(room, p);
+
       if (p.socketId) {
         const dx = (p.input.right ? 1 : 0) - (p.input.left ? 1 : 0);
         const dy = (p.input.down ? 1 : 0) - (p.input.up ? 1 : 0);
@@ -179,33 +248,49 @@ setInterval(() => {
           p.vx = (dx / len) * p.speed;
           p.vy = (dy / len) * p.speed;
         } else {
-          p.vx *= 0.7;
-          p.vy *= 0.7;
+          p.vx *= 0.72;
+          p.vy *= 0.72;
+        }
+
+        const dist = Math.hypot(ball.x - p.x, ball.y - p.y);
+        if (p.input.pass) {
+          if (dist < p.r + ball.r + 24) {
+            const mate = findTeammateToPass(room, p);
+            const ang = mate
+              ? Math.atan2(mate.y - ball.y, mate.x - ball.x)
+              : Math.atan2(ball.y - p.y, ball.x - p.x);
+            const spd = mate
+              ? Math.min(11.5, Math.max(6.8, Math.hypot(mate.x - ball.x, mate.y - ball.y) * 0.032))
+              : 8.5;
+            ball.vx = Math.cos(ang) * spd;
+            ball.vy = Math.sin(ang) * spd;
+            ball.lastTouchTeam = p.team;
+          }
+          p.input.pass = false;
         }
 
         if (p.input.kick) {
-          const dist = Math.hypot(ball.x - p.x, ball.y - p.y);
-          if (dist < p.r + ball.r + 18) {
+          if (dist < p.r + ball.r + 22) {
             const ang = Math.atan2(ball.y - p.y, ball.x - p.x);
-            ball.vx = Math.cos(ang) * 11;
-            ball.vy = Math.sin(ang) * 11;
+            ball.vx = Math.cos(ang) * 12.2;
+            ball.vy = Math.sin(ang) * 12.2;
             ball.lastTouchTeam = p.team;
           }
           p.input.kick = false;
         }
       } else {
-        let tx = p.homeX;
+        let tx = targetHomeX;
         let ty = p.homeY;
         const dBall = Math.hypot(ball.x - p.x, ball.y - p.y);
 
         if (p.role === 'GK') {
           ty = Math.max(GOAL_TOP + 16, Math.min(GOAL_BOTTOM - 16, ball.y));
-        } else if (dBall < 150) {
+        } else if (dBall < 145) {
           tx = ball.x;
           ty = ball.y;
         } else {
-          tx = p.homeX + (ball.x - W / 2) * 0.25;
-          ty = p.homeY + (ball.y - H / 2) * 0.25;
+          tx = targetHomeX + (ball.x - W / 2) * 0.22;
+          ty = p.homeY + (ball.y - H / 2) * 0.22;
         }
 
         const dx = tx - p.x;
@@ -215,8 +300,8 @@ setInterval(() => {
           p.vx = (dx / d) * (p.speed * 0.78);
           p.vy = (dy / d) * (p.speed * 0.78);
         } else {
-          p.vx *= 0.7;
-          p.vy *= 0.7;
+          p.vx *= 0.72;
+          p.vy *= 0.72;
         }
 
         if (dBall < p.r + ball.r + 4) {
@@ -258,8 +343,8 @@ setInterval(() => {
         const ny = dy / d;
         ball.x += nx * (min - d);
         ball.y += ny * (min - d);
-        ball.vx = nx * 4.5 + p.vx * 0.85;
-        ball.vy = ny * 4.5 + p.vy * 0.85;
+        ball.vx = nx * 4.2 + p.vx * 0.8;
+        ball.vy = ny * 4.2 + p.vy * 0.8;
         ball.lastTouchTeam = p.team;
       }
     });
@@ -269,7 +354,6 @@ setInterval(() => {
     ball.vx *= 0.985;
     ball.vy *= 0.985;
 
-    // Bật tường biên ngang, không đá biên
     if (ball.y - ball.r < FIELD_T) {
       ball.y = FIELD_T + ball.r;
       ball.vy = Math.abs(ball.vy) * 0.85;
@@ -278,7 +362,6 @@ setInterval(() => {
       ball.vy = -Math.abs(ball.vy) * 0.85;
     }
 
-    // Bàn thắng hoặc bật tường hai đầu sân
     if (ball.x - ball.r < FIELD_L) {
       if (ball.y > GOAL_TOP && ball.y < GOAL_BOTTOM) {
         room.score.red++;
@@ -313,6 +396,7 @@ function packState(room) {
       x: p.x, y: p.y, isHuman: Boolean(p.socketId)
     })),
     score: room.score,
+    mentality: room.mentality,
     phase: room.phase,
     setPieceText: room.setPieceText
   };

@@ -52,6 +52,13 @@ const MENT_OFFSET = {
 
 const rooms = {};
 
+function createEmptyInput() {
+  return {
+    up: false, down: false, left: false, right: false,
+    pass: false, shotDD: false, shotZD: false, skill: false, tackle: false, steal: false
+  };
+}
+
 function createEmptyBall() {
   return {
     x: W / 2, y: H / 2, vx: 0, vy: 0, r: 9,
@@ -100,10 +107,7 @@ function createRoom(roomId) {
         skillTimer: 0,
         skillCooldown: 0,
         tackleCooldown: 0,
-        input: {
-          up: false, down: false, left: false, right: false,
-          pass: false, shotDD: false, shotZD: false, skill: false, tackle: false
-        }
+        input: createEmptyInput()
       });
     });
   });
@@ -159,10 +163,7 @@ function resetPositions(room) {
       p.skillTimer = 0;
       p.skillCooldown = 0;
       p.tackleCooldown = 0;
-      p.input = {
-        up: false, down: false, left: false, right: false,
-        pass: false, shotDD: false, shotZD: false, skill: false, tackle: false
-      };
+      p.input = createEmptyInput();
     });
   });
   room.ball = createEmptyBall();
@@ -192,10 +193,7 @@ function transferControl(room, socketId, fromPlayer, toPlayer, keepPositionSec =
   fromPlayer.anchorX = fromPlayer.x;
   fromPlayer.anchorY = fromPlayer.y;
   fromPlayer.stayTimer = keepPositionSec;
-  fromPlayer.input = {
-    up: false, down: false, left: false, right: false,
-    pass: false, shotDD: false, shotZD: false, skill: false, tackle: false
-  };
+  fromPlayer.input = createEmptyInput();
 
   toPlayer.socketId = socketId;
   toPlayer.stayTimer = 0;
@@ -218,10 +216,7 @@ function assignPlayerToTeam(room, socketId, team, requestedTeam, preferredRole =
   room.roster.forEach(p => {
     if (p.socketId === socketId) {
       p.socketId = null;
-      p.input = {
-        up: false, down: false, left: false, right: false,
-        pass: false, shotDD: false, shotZD: false, skill: false, tackle: false
-      };
+      p.input = createEmptyInput();
     }
   });
 
@@ -338,6 +333,19 @@ function findPassTarget(room, passer) {
     }
   }
   return best || mates[0];
+}
+
+function takeBall(room, player, lockSec = 0.28) {
+  const ball = room.ball;
+  ball.ownerId = player.id;
+  ball.ownerTeam = player.team;
+  ball.passerSocketId = null;
+  ball.passTargetId = null;
+  ball.lastPasserId = null;
+  ball.passLockTimer = 0;
+  ball.curve = 0;
+  ball.stealCooldown = lockSec;
+  ball.lastTouchTeam = player.team;
 }
 
 io.on('connection', (socket) => {
@@ -466,7 +474,8 @@ io.on('connection', (socket) => {
       shotDD: Boolean(input.shotDD),
       shotZD: Boolean(input.shotZD),
       skill: Boolean(input.skill),
-      tackle: Boolean(input.tackle)
+      tackle: Boolean(input.tackle),
+      steal: Boolean(input.steal)
     };
   });
 
@@ -504,10 +513,7 @@ io.on('connection', (socket) => {
         room.ball.passTargetId = null;
       }
       p.socketId = null;
-      p.input = {
-        up: false, down: false, left: false, right: false,
-        pass: false, shotDD: false, shotZD: false, skill: false, tackle: false
-      };
+      p.input = createEmptyInput();
     }
 
     const humansLeft = room.roster.filter(e => Boolean(e.socketId)).length;
@@ -571,26 +577,27 @@ setInterval(() => {
           p.input.skill = false;
         }
 
-        if (p.input.tackle && p.tackleCooldown <= 0 && !isOwner) {
-          p.tackleCooldown = 0.7;
+        // Cướp / chèn bóng chủ động (R hoặc E tackle)
+        const wantsSteal = p.input.steal || p.input.tackle;
+        if (wantsSteal && p.tackleCooldown <= 0 && !isOwner) {
+          p.tackleCooldown = 0.55;
           const ang = Math.atan2(ball.y - p.y, ball.x - p.x);
-          p.vx = Math.cos(ang) * 7.2;
-          p.vy = Math.sin(ang) * 7.2;
+          p.vx = Math.cos(ang) * 7.6;
+          p.vy = Math.sin(ang) * 7.6;
+
+          const owner = room.roster.find(e => e.id === ball.ownerId);
           const dBall = Math.hypot(ball.x - p.x, ball.y - p.y);
-          if (dBall < p.r + ball.r + 18 && ball.stealCooldown <= 0) {
-            ball.ownerId = p.id;
-            ball.ownerTeam = p.team;
-            ball.passerSocketId = null;
-            ball.passTargetId = null;
-            ball.lastPasserId = null;
-            ball.passLockTimer = 0;
-            ball.stealCooldown = 0.3;
-            ball.lastTouchTeam = p.team;
+          const dOwner = owner ? Math.hypot(owner.x - p.x, owner.y - p.y) : Infinity;
+          const canBypassSkill = !owner || owner.skillTimer <= 0 || p.input.steal;
+
+          if ((dBall < p.r + ball.r + 28 || dOwner < p.r + (owner ? owner.r : 0) + 18) && canBypassSkill) {
+            takeBall(room, p, 0.32);
           }
+          p.input.steal = false;
           p.input.tackle = false;
         }
 
-        const pressBoost = room.pressing[p.team] && !isOwner ? 1.12 : 1;
+        const pressBoost = room.pressing[p.team] && !isOwner ? 1.14 : 1;
         if (p.skillTimer <= 0) {
           if (dirX || dirY) {
             const len = Math.hypot(dirX, dirY);
@@ -752,39 +759,28 @@ setInterval(() => {
         const dy = ball.y - p.y;
         const d = Math.hypot(dx, dy);
         const isSameTeamRecent = p.team === ball.lastTouchTeam && ball.stealCooldown > 0;
-        if (d < p.r + ball.r + 4 && !isSameTeamRecent) {
-          ball.ownerId = p.id;
-          ball.ownerTeam = p.team;
-          ball.curve = 0;
-          ball.stealCooldown = 0.22;
-          ball.lastTouchTeam = p.team;
+        if (d < p.r + ball.r + 5 && !isSameTeamRecent) {
+          const wasPassTarget = ball.passTargetId === p.id && ball.passerSocketId;
+          const passerSocket = ball.passerSocketId;
+          takeBall(room, p, 0.22);
 
-          if (ball.passTargetId === p.id && ball.passerSocketId) {
-            const passer = room.roster.find(e => e.socketId === ball.passerSocketId);
+          if (wasPassTarget && passerSocket) {
+            const passer = room.roster.find(e => e.socketId === passerSocket);
             if (passer && !p.socketId) {
-              transferControl(room, ball.passerSocketId, passer, p, 1.6);
+              transferControl(room, passerSocket, passer, p, 1.6);
             }
           }
-          ball.passerSocketId = null;
-          ball.passTargetId = null;
-          ball.lastPasserId = null;
-          ball.passLockTimer = 0;
           break;
         }
       }
     } else if (owner.socketId) {
+      // Cướp bóng tự nhiên khi áp sát + pressing
       for (const opp of room.roster) {
         if (!opp.socketId || opp.team === owner.team) continue;
         const dOpp = Math.hypot(opp.x - owner.x, opp.y - owner.y);
-        if (dOpp < opp.r + owner.r - 2 && ball.stealCooldown <= 0 && owner.skillTimer <= 0) {
-          ball.ownerId = opp.id;
-          ball.ownerTeam = opp.team;
-          ball.passerSocketId = null;
-          ball.passTargetId = null;
-          ball.lastPasserId = null;
-          ball.passLockTimer = 0;
-          ball.stealCooldown = 0.25;
-          ball.lastTouchTeam = opp.team;
+        const stealRadius = room.pressing[opp.team] ? opp.r + owner.r + 8 : opp.r + owner.r + 2;
+        if (dOpp < stealRadius && ball.stealCooldown <= 0 && owner.skillTimer <= 0) {
+          takeBall(room, opp, 0.3);
           break;
         }
       }

@@ -21,6 +21,36 @@ const GOAL_TOP = (H - GOAL_H) / 2;
 const GOAL_BOTTOM = GOAL_TOP + GOAL_H;
 const MAX_PER_TEAM = 5;
 
+const FORMATIONS = {
+  '1-2-2': [
+    { role: 'GK',  xRatio: 0.06, y: 0.50, num: 1 },
+    { role: 'DEF', xRatio: 0.22, y: 0.28, num: 2 },
+    { role: 'DEF', xRatio: 0.22, y: 0.72, num: 3 },
+    { role: 'FWD', xRatio: 0.39, y: 0.34, num: 9 },
+    { role: 'FWD', xRatio: 0.42, y: 0.66, num: 10 }
+  ],
+  '1-1-3': [
+    { role: 'GK',  xRatio: 0.06, y: 0.50, num: 1 },
+    { role: 'MID', xRatio: 0.23, y: 0.50, num: 6 },
+    { role: 'FWD', xRatio: 0.38, y: 0.22, num: 7 },
+    { role: 'FWD', xRatio: 0.44, y: 0.50, num: 9 },
+    { role: 'FWD', xRatio: 0.38, y: 0.78, num: 11 }
+  ],
+  '1-3-1': [
+    { role: 'GK',  xRatio: 0.06, y: 0.50, num: 1 },
+    { role: 'DEF', xRatio: 0.20, y: 0.22, num: 2 },
+    { role: 'DEF', xRatio: 0.19, y: 0.50, num: 4 },
+    { role: 'DEF', xRatio: 0.20, y: 0.78, num: 5 },
+    { role: 'FWD', xRatio: 0.41, y: 0.50, num: 9 }
+  ]
+};
+
+const MENT_OFFSET = {
+  defense: -95,
+  balance: 0,
+  attack: 105
+};
+
 const rooms = {};
 
 function createRoom(roomId) {
@@ -31,7 +61,14 @@ function createRoom(roomId) {
     hostAccepted: false,
     guestAccepted: false,
     players: [],
-    ball: { x: W / 2, y: H / 2, vx: 0, vy: 0, r: 9, lastTouchTeam: null },
+    formation: { blue: '1-2-2', red: '1-2-2' },
+    mentality: { blue: 'balance', red: 'balance' },
+    pressing: { blue: false, red: false },
+    marking: { blue: true, red: true },
+    ball: {
+      x: W / 2, y: H / 2, vx: 0, vy: 0, r: 9,
+      ownerId: null, ownerTeam: null, stealCooldown: 0, curve: 0, lastTouchTeam: null
+    },
     score: { blue: 0, red: 0 },
     phase: 'LOBBY',
     setPieceText: 'Chờ đủ 2 người đồng ý ghép trận',
@@ -41,40 +78,56 @@ function createRoom(roomId) {
   return rooms[roomId];
 }
 
-function getSpawnForPlayer(team, slot) {
-  const blueSlots = [
-    { x: FIELD_L + 160, y: H * 0.5,  num: 9 },
-    { x: FIELD_L + 240, y: H * 0.3,  num: 10 },
-    { x: FIELD_L + 240, y: H * 0.7,  num: 7 },
-    { x: FIELD_L + 110, y: H * 0.25, num: 2 },
-    { x: FIELD_L + 110, y: H * 0.75, num: 3 }
-  ];
-  const redSlots = [
-    { x: FIELD_R - 160, y: H * 0.5,  num: 9 },
-    { x: FIELD_R - 240, y: H * 0.3,  num: 11 },
-    { x: FIELD_R - 240, y: H * 0.7,  num: 8 },
-    { x: FIELD_R - 110, y: H * 0.25, num: 4 },
-    { x: FIELD_R - 110, y: H * 0.75, num: 5 }
-  ];
-  const list = team === 'blue' ? blueSlots : redSlots;
-  return list[slot % list.length];
+function getFormationCoords(team, formKey, slot) {
+  const list = FORMATIONS[formKey] || FORMATIONS['1-2-2'];
+  const f = list[slot % list.length];
+  const x = team === 'blue'
+    ? FIELD_L + (FIELD_R - FIELD_L) * f.xRatio
+    : FIELD_R - (FIELD_R - FIELD_L) * f.xRatio;
+  return { x, y: H * f.y, num: f.num, role: f.role };
+}
+
+function applyFormation(room, team) {
+  const formKey = room.formation[team] || '1-2-2';
+  const teamPlayers = room.players.filter(p => p.team === team);
+  teamPlayers.forEach((p, idx) => {
+    const sp = getFormationCoords(team, formKey, idx);
+    p.role = sp.role;
+    p.num = sp.num;
+    p.homeX = sp.x;
+    p.homeY = sp.y;
+    if (room.phase !== 'PLAY') {
+      p.x = sp.x;
+      p.y = sp.y;
+      p.vx = 0;
+      p.vy = 0;
+    }
+  });
 }
 
 function resetPositions(room) {
-  const byTeam = { blue: 0, red: 0 };
-  room.players.forEach(p => {
-    const sp = getSpawnForPlayer(p.team, byTeam[p.team]++);
-    p.num = sp.num;
-    p.x = sp.x;
-    p.y = sp.y;
-    p.vx = 0;
-    p.vy = 0;
+  ['blue', 'red'].forEach(team => {
+    const formKey = room.formation[team] || '1-2-2';
+    const teamPlayers = room.players.filter(p => p.team === team);
+    teamPlayers.forEach((p, idx) => {
+      const sp = getFormationCoords(team, formKey, idx);
+      p.role = sp.role;
+      p.num = sp.num;
+      p.homeX = sp.x;
+      p.homeY = sp.y;
+      p.x = sp.x;
+      p.y = sp.y;
+      p.vx = 0;
+      p.vy = 0;
+      p.skillTimer = 0;
+      p.skillCooldown = 0;
+      p.tackleCooldown = 0;
+    });
   });
-  room.ball.x = W / 2;
-  room.ball.y = H / 2;
-  room.ball.vx = 0;
-  room.ball.vy = 0;
-  room.ball.lastTouchTeam = null;
+  room.ball = {
+    x: W / 2, y: H / 2, vx: 0, vy: 0, r: 9,
+    ownerId: null, ownerTeam: null, stealCooldown: 0, curve: 0, lastTouchTeam: null
+  };
 }
 
 function emitLobbyStatus(roomId) {
@@ -104,20 +157,32 @@ function assignPlayer(room, socketId, team, requestedTeam) {
   }
 
   const slotIdx = room.players.filter(p => p.team === chosenTeam).length;
-  const sp = getSpawnForPlayer(chosenTeam, slotIdx);
+  const formKey = room.formation[chosenTeam] || '1-2-2';
+  const sp = getFormationCoords(chosenTeam, formKey, slotIdx);
 
   const player = {
     id: socketId,
     socketId,
     team: chosenTeam,
+    role: sp.role,
     num: sp.num,
+    homeX: sp.x,
+    homeY: sp.y,
     x: sp.x,
     y: sp.y,
     vx: 0,
     vy: 0,
+    facingX: chosenTeam === 'blue' ? 1 : -1,
+    facingY: 0,
     r: 16,
-    speed: 4.1,
-    input: { up: false, down: false, left: false, right: false, kick: false, pass: false }
+    speed: 4.2,
+    skillTimer: 0,
+    skillCooldown: 0,
+    tackleCooldown: 0,
+    input: {
+      up: false, down: false, left: false, right: false,
+      pass: false, shotDD: false, shotZD: false, skill: false, tackle: false
+    }
   };
 
   room.players.push(player);
@@ -135,7 +200,6 @@ function assignPlayer(room, socketId, team, requestedTeam) {
 function startMatchIfReady(room) {
   if (!room.hostAccepted || !room.guestAccepted || room.players.length < 2) return;
 
-  // Đảm bảo 2 người đầu tiên đá đối đầu Xanh - Đỏ
   const p0 = room.players.find(p => p.socketId === room.hostSocketId) || room.players[0];
   const p1 = room.players.find(p => p.socketId === room.guestSocketId) || room.players[1];
   if (p0 && p1 && p0.team === p1.team) {
@@ -177,7 +241,7 @@ function findPassTarget(room, passer) {
     if (hasDir) {
       const len = Math.hypot(dirX, dirY);
       const dot = (dx / dist) * (dirX / len) + (dy / dist) * (dirY / len);
-      if (dot < 0.1) continue;
+      if (dot < 0.05) continue;
       const score = dist / (dot + 0.35);
       if (score < bestScore) { bestScore = score; best = m; }
     } else if (dist < bestScore) {
@@ -209,10 +273,31 @@ io.on('connection', (socket) => {
     const assigned = assignPlayer(room, socket.id, requestedTeam, requestedTeam);
     if (!assigned) return socket.emit('roomFull');
 
+    applyFormation(room, assigned.team);
     emitLobbyStatus(roomId);
   });
 
-  // Bạn bè bấm "Đồng ý chơi" từ link mời
+  socket.on('setFormation', (formKey) => {
+    const room = rooms[socket.data.roomId];
+    if (!room || !FORMATIONS[formKey]) return;
+    const p = room.players.find(e => e.socketId === socket.id);
+    if (!p) return;
+    room.formation[p.team] = formKey;
+    applyFormation(room, p.team);
+  });
+
+  socket.on('setTactics', ({ mentality, pressing, marking }) => {
+    const room = rooms[socket.data.roomId];
+    if (!room) return;
+    const p = room.players.find(e => e.socketId === socket.id);
+    if (!p) return;
+    if (['defense', 'balance', 'attack'].includes(mentality)) {
+      room.mentality[p.team] = mentality;
+    }
+    if (typeof pressing === 'boolean') room.pressing[p.team] = pressing;
+    if (typeof marking === 'boolean') room.marking[p.team] = marking;
+  });
+
   socket.on('guestAcceptInvite', () => {
     const room = rooms[socket.data.roomId];
     if (!room) return;
@@ -229,13 +314,11 @@ io.on('connection', (socket) => {
         guestTeam: room.players.find(p => p.socketId === socket.id)?.team || 'red'
       });
     } else {
-      // Nếu chưa có host (VD test 1 mình), tự coi như sẵn sàng khi đủ 2 socket
       room.hostAccepted = true;
       startMatchIfReady(room);
     }
   });
 
-  // Chủ phòng bấm "Chấp nhận ghép trận"
   socket.on('hostAcceptMatch', () => {
     const room = rooms[socket.data.roomId];
     if (!room) return;
@@ -273,8 +356,11 @@ io.on('connection', (socket) => {
       down: Boolean(input.down),
       left: Boolean(input.left),
       right: Boolean(input.right),
-      kick: Boolean(input.kick),
-      pass: Boolean(input.pass)
+      pass: Boolean(input.pass),
+      shotDD: Boolean(input.shotDD),
+      shotZD: Boolean(input.shotZD),
+      skill: Boolean(input.skill),
+      tackle: Boolean(input.tackle)
     };
   });
 
@@ -299,6 +385,11 @@ io.on('connection', (socket) => {
     if (room.guestSocketId === socket.id) {
       room.guestSocketId = null;
       room.guestAccepted = false;
+    }
+
+    if (room.ball.ownerId === socket.id) {
+      room.ball.ownerId = null;
+      room.ball.ownerTeam = null;
     }
 
     room.players = room.players.filter(p => p.socketId !== socket.id);
@@ -334,29 +425,81 @@ setInterval(() => {
     }
 
     const ball = room.ball;
+    if (ball.stealCooldown > 0) ball.stealCooldown = Math.max(0, ball.stealCooldown - DT);
 
+    // Kèm người nhẹ (chỉ hỗ trợ giữ cự ly tương đối khi bật marking, không tạo bot AI chạy loạn)
     room.players.forEach(p => {
-      const dx = (p.input.right ? 1 : 0) - (p.input.left ? 1 : 0);
-      const dy = (p.input.down ? 1 : 0) - (p.input.up ? 1 : 0);
-      if (dx || dy) {
-        const len = Math.hypot(dx, dy);
-        p.vx = (dx / len) * p.speed;
-        p.vy = (dy / len) * p.speed;
-      } else {
-        p.vx *= 0.72;
-        p.vy *= 0.72;
+      if (p.skillTimer > 0) p.skillTimer = Math.max(0, p.skillTimer - DT);
+      if (p.skillCooldown > 0) p.skillCooldown = Math.max(0, p.skillCooldown - DT);
+      if (p.tackleCooldown > 0) p.tackleCooldown = Math.max(0, p.tackleCooldown - DT);
+
+      const dirX = (p.input.right ? 1 : 0) - (p.input.left ? 1 : 0);
+      const dirY = (p.input.down ? 1 : 0) - (p.input.up ? 1 : 0);
+      const hasOwner = Boolean(ball.ownerId);
+      const isOwner = ball.ownerId === p.id;
+
+      // Skill move (C): đảo ngang / tăng tốc ngắn + miễn nhiễm cướp bóng tạm thời
+      if (p.input.skill && p.skillCooldown <= 0) {
+        p.skillTimer = 0.28;
+        p.skillCooldown = 1.1;
+        const baseX = dirX || p.facingX;
+        const baseY = dirY || p.facingY;
+        const len = Math.hypot(baseX, baseY) || 1;
+        // Lách 90 độ nếu đang giữ bóng
+        const perpX = isOwner ? -baseY / len : baseX / len;
+        const perpY = isOwner ? baseX / len : baseY / len;
+        p.vx = perpX * 7.4;
+        p.vy = perpY * 7.4;
+        if (isOwner) ball.stealCooldown = 0.35;
+        p.input.skill = false;
       }
 
-      const dist = Math.hypot(ball.x - p.x, ball.y - p.y);
+      // Chèn / cướp bóng (E hoặc bật pressing)
+      const pressBoost = room.pressing[p.team] && !isOwner ? 1.12 : 1;
+      if (p.input.tackle && p.tackleCooldown <= 0 && !isOwner) {
+        p.tackleCooldown = 0.7;
+        const ang = Math.atan2(ball.y - p.y, ball.x - p.x);
+        p.vx = Math.cos(ang) * 7.2;
+        p.vy = Math.sin(ang) * 7.2;
+        const dBall = Math.hypot(ball.x - p.x, ball.y - p.y);
+        if (dBall < p.r + ball.r + 18 && ball.stealCooldown <= 0) {
+          ball.ownerId = p.id;
+          ball.ownerTeam = p.team;
+          ball.stealCooldown = 0.3;
+          ball.lastTouchTeam = p.team;
+        }
+        p.input.tackle = false;
+      }
+
+      if (p.skillTimer <= 0) {
+        if (dirX || dirY) {
+          const len = Math.hypot(dirX, dirY);
+          p.facingX = dirX / len;
+          p.facingY = dirY / len;
+          const dribblePenalty = isOwner ? 0.9 : 1;
+          const mentBoost = room.mentality[p.team] === 'attack' ? 1.05 : 1;
+          p.vx = (dirX / len) * p.speed * dribblePenalty * pressBoost * mentBoost;
+          p.vy = (dirY / len) * p.speed * dribblePenalty * pressBoost * mentBoost;
+        } else {
+          p.vx *= 0.72;
+          p.vy *= 0.72;
+        }
+      }
+
+      // Chuyền / Tạt (F)
       if (p.input.pass) {
-        if (dist < p.r + ball.r + 24) {
+        if (isOwner) {
           const mate = findPassTarget(room, p);
           const ang = mate
             ? Math.atan2(mate.y - ball.y, mate.x - ball.x)
-            : Math.atan2(ball.y - p.y, ball.x - p.x);
-          const spd = mate
-            ? Math.min(11.5, Math.max(6.8, Math.hypot(mate.x - ball.x, mate.y - ball.y) * 0.032))
-            : 8.5;
+            : Math.atan2(p.facingY, p.facingX);
+          const dist = mate ? Math.hypot(mate.x - ball.x, mate.y - ball.y) : 220;
+          const isLob = dist > 260; // Tạt / chuyền dài
+          const spd = isLob ? 12.2 : Math.min(10.5, Math.max(7.2, dist * 0.032));
+          ball.ownerId = null;
+          ball.ownerTeam = null;
+          ball.stealCooldown = 0.18;
+          ball.curve = isLob ? (p.team === 'blue' ? -0.14 : 0.14) : 0;
           ball.vx = Math.cos(ang) * spd;
           ball.vy = Math.sin(ang) * spd;
           ball.lastTouchTeam = p.team;
@@ -364,20 +507,52 @@ setInterval(() => {
         p.input.pass = false;
       }
 
-      if (p.input.kick) {
-        if (dist < p.r + ball.r + 22) {
-          const ang = Math.atan2(ball.y - p.y, ball.x - p.x);
-          ball.vx = Math.cos(ang) * 12.5;
-          ball.vy = Math.sin(ang) * 12.5;
+      // Sút DD (X) - sút sệt căng
+      if (p.input.shotDD) {
+        if (isOwner) {
+          const goalX = p.team === 'blue' ? FIELD_R : FIELD_L;
+          const goalY = H / 2 + (dirY || (Math.random() - 0.5) * 0.8) * (GOAL_H * 0.36);
+          const ang = Math.atan2(goalY - ball.y, goalX - ball.x);
+          ball.ownerId = null;
+          ball.ownerTeam = null;
+          ball.stealCooldown = 0.18;
+          ball.curve = 0;
+          ball.vx = Math.cos(ang) * 14.5;
+          ball.vy = Math.sin(ang) * 14.5;
           ball.lastTouchTeam = p.team;
         }
-        p.input.kick = false;
+        p.input.shotDD = false;
+      }
+
+      // Sút ZD (Z) - cứa lòng xoáy góc xa
+      if (p.input.shotZD) {
+        if (isOwner) {
+          const goalX = p.team === 'blue' ? FIELD_R : FIELD_L;
+          const farSide = ball.y < H / 2 ? GOAL_BOTTOM - 16 : GOAL_TOP + 16;
+          const ang = Math.atan2(farSide - ball.y, goalX - ball.x);
+          ball.ownerId = null;
+          ball.ownerTeam = null;
+          ball.stealCooldown = 0.18;
+          ball.curve = ball.y < H / 2 ? -0.35 : 0.35;
+          ball.vx = Math.cos(ang) * 12.2;
+          ball.vy = Math.sin(ang) * 12.2;
+          ball.lastTouchTeam = p.team;
+        }
+        p.input.shotZD = false;
+      }
+
+      // Kèm người nhẹ khi không có bóng & bật marking (kéo nhẹ về hướng homeX theo xu hướng)
+      if (!hasOwner && room.marking[p.team] && !dirX && !dirY) {
+        const dir = p.team === 'blue' ? 1 : -1;
+        const targetX = p.homeX + (MENT_OFFSET[room.mentality[p.team]] || 0) * dir;
+        p.x += (targetX - p.x) * 0.04;
       }
 
       p.x = Math.max(FIELD_L + p.r, Math.min(FIELD_R - p.r, p.x + p.vx));
       p.y = Math.max(FIELD_T + p.r, Math.min(FIELD_B - p.r, p.y + p.vy));
     });
 
+    // Tách va chạm người - người
     for (let i = 0; i < room.players.length; i++) {
       for (let j = i + 1; j < room.players.length; j++) {
         const a = room.players[i];
@@ -394,33 +569,69 @@ setInterval(() => {
       }
     }
 
-    room.players.forEach(p => {
-      const dx = ball.x - p.x;
-      const dy = ball.y - p.y;
-      const d = Math.hypot(dx, dy);
-      const min = p.r + ball.r;
-      if (d < min && d > 0) {
-        const nx = dx / d;
-        const ny = dy / d;
-        ball.x += nx * (min - d);
-        ball.y += ny * (min - d);
-        ball.vx = nx * 4.5 + p.vx * 0.85;
-        ball.vy = ny * 4.5 + p.vy * 0.85;
-        ball.lastTouchTeam = p.team;
+    // Kiểm soát / cướp bóng (không còn "chạm là bay đi")
+    const owner = room.players.find(p => p.id === ball.ownerId);
+    if (!owner) {
+      room.players.forEach(p => {
+        const dx = ball.x - p.x;
+        const dy = ball.y - p.y;
+        const d = Math.hypot(dx, dy);
+        if (d < p.r + ball.r + 6 && ball.stealCooldown <= 0) {
+          ball.ownerId = p.id;
+          ball.ownerTeam = p.team;
+          ball.curve = 0;
+          ball.lastTouchTeam = p.team;
+        }
+      });
+    } else {
+      // Đối thủ áp sát đủ gần có thể cướp
+      for (const opp of room.players) {
+        if (opp.team === owner.team) continue;
+        const dOpp = Math.hypot(opp.x - owner.x, opp.y - owner.y);
+        if (dOpp < opp.r + owner.r - 2 && ball.stealCooldown <= 0 && owner.skillTimer <= 0) {
+          ball.ownerId = opp.id;
+          ball.ownerTeam = opp.team;
+          ball.stealCooldown = 0.25;
+          ball.lastTouchTeam = opp.team;
+          break;
+        }
       }
-    });
+    }
 
-    ball.x += ball.vx;
-    ball.y += ball.vy;
-    ball.vx *= 0.985;
-    ball.vy *= 0.985;
+    const currentOwner = room.players.find(p => p.id === ball.ownerId);
+    if (currentOwner) {
+      // Giữ bóng bám trước chân theo hướng rê
+      const targetX = currentOwner.x + currentOwner.facingX * (currentOwner.r + 4);
+      const targetY = currentOwner.y + currentOwner.facingY * (currentOwner.r + 4);
+      ball.x += (targetX - ball.x) * 0.65;
+      ball.y += (targetY - ball.y) * 0.65;
+      ball.vx = currentOwner.vx;
+      ball.vy = currentOwner.vy;
+    } else {
+      // Bóng lăn + xoáy ZD
+      const speed = Math.hypot(ball.vx, ball.vy);
+      if (Math.abs(ball.curve) > 0.01 && speed > 1.5) {
+        const nx = -ball.vy / speed;
+        const ny = ball.vx / speed;
+        ball.vx += nx * ball.curve;
+        ball.vy += ny * ball.curve;
+        ball.curve *= 0.92;
+      }
+      ball.x += ball.vx;
+      ball.y += ball.vy;
+      ball.vx *= 0.982;
+      ball.vy *= 0.982;
+    }
 
+    // Bật tường không đá biên
     if (ball.y - ball.r < FIELD_T) {
       ball.y = FIELD_T + ball.r;
       ball.vy = Math.abs(ball.vy) * 0.85;
+      ball.curve = 0;
     } else if (ball.y + ball.r > FIELD_B) {
       ball.y = FIELD_B - ball.r;
       ball.vy = -Math.abs(ball.vy) * 0.85;
+      ball.curve = 0;
     }
 
     if (ball.x - ball.r < FIELD_L) {
@@ -432,6 +643,7 @@ setInterval(() => {
       } else {
         ball.x = FIELD_L + ball.r;
         ball.vx = Math.abs(ball.vx) * 0.85;
+        ball.curve = 0;
       }
     } else if (ball.x + ball.r > FIELD_R) {
       if (ball.y > GOAL_TOP && ball.y < GOAL_BOTTOM) {
@@ -442,6 +654,7 @@ setInterval(() => {
       } else {
         ball.x = FIELD_R - ball.r;
         ball.vx = -Math.abs(ball.vx) * 0.85;
+        ball.curve = 0;
       }
     }
 
@@ -456,11 +669,16 @@ function packState(room) {
       id: p.id,
       team: p.team,
       num: p.num,
+      role: p.role,
       x: p.x,
       y: p.y,
       isHuman: true
     })),
     score: room.score,
+    formation: room.formation,
+    mentality: room.mentality,
+    pressing: room.pressing,
+    marking: room.marking,
     phase: room.phase,
     setPieceText: room.setPieceText,
     readyCount: (room.hostAccepted ? 1 : 0) + (room.guestAccepted ? 1 : 0)

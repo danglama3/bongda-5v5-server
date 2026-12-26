@@ -54,6 +54,7 @@ const rooms = {};
 
 function createEmptyInput() {
   return {
+    moveX: 0, moveY: 0,
     up: false, down: false, left: false, right: false,
     pass: false, shotDD: false, shotZD: false, skill: false, tackle: false, steal: false
   };
@@ -303,9 +304,10 @@ function findPassTarget(room, passer) {
   const mates = room.roster.filter(p => p.team === passer.team && p.id !== passer.id);
   if (!mates.length) return null;
 
-  const dirX = (passer.input.right ? 1 : 0) - (passer.input.left ? 1 : 0);
-  const dirY = (passer.input.down ? 1 : 0) - (passer.input.up ? 1 : 0);
-  const hasDir = dirX !== 0 || dirY !== 0;
+  const hasAnalog = Math.hypot(passer.input.moveX || 0, passer.input.moveY || 0) > 0.08;
+  const dirX = hasAnalog ? passer.input.moveX : ((passer.input.right ? 1 : 0) - (passer.input.left ? 1 : 0));
+  const dirY = hasAnalog ? passer.input.moveY : ((passer.input.down ? 1 : 0) - (passer.input.up ? 1 : 0));
+  const hasDir = Math.hypot(dirX, dirY) > 0.05;
 
   let best = null;
   let bestScore = -Infinity;
@@ -465,7 +467,16 @@ io.on('connection', (socket) => {
     if (!room || !input) return;
     const p = getControlledPlayer(room, socket.id);
     if (!p) return;
+
+    const rawX = Number(input.moveX) || 0;
+    const rawY = Number(input.moveY) || 0;
+    const mag = Math.hypot(rawX, rawY);
+    const nx = mag > 1 ? rawX / mag : rawX;
+    const ny = mag > 1 ? rawY / mag : rawY;
+
     p.input = {
+      moveX: nx,
+      moveY: ny,
       up: Boolean(input.up),
       down: Boolean(input.down),
       left: Boolean(input.left),
@@ -559,8 +570,9 @@ setInterval(() => {
       if (p.stayTimer > 0) p.stayTimer = Math.max(0, p.stayTimer - DT);
 
       if (p.socketId) {
-        const dirX = (p.input.right ? 1 : 0) - (p.input.left ? 1 : 0);
-        const dirY = (p.input.down ? 1 : 0) - (p.input.up ? 1 : 0);
+        const hasAnalog = Math.hypot(p.input.moveX || 0, p.input.moveY || 0) > 0.08;
+        const dirX = hasAnalog ? p.input.moveX : ((p.input.right ? 1 : 0) - (p.input.left ? 1 : 0));
+        const dirY = hasAnalog ? p.input.moveY : ((p.input.down ? 1 : 0) - (p.input.up ? 1 : 0));
         const isOwner = ball.ownerId === p.id;
 
         if (p.input.skill && p.skillCooldown <= 0) {
@@ -577,7 +589,6 @@ setInterval(() => {
           p.input.skill = false;
         }
 
-        // Cướp / chèn bóng chủ động (R hoặc E tackle)
         const wantsSteal = p.input.steal || p.input.tackle;
         if (wantsSteal && p.tackleCooldown <= 0 && !isOwner) {
           p.tackleCooldown = 0.55;
@@ -599,14 +610,17 @@ setInterval(() => {
 
         const pressBoost = room.pressing[p.team] && !isOwner ? 1.14 : 1;
         if (p.skillTimer <= 0) {
-          if (dirX || dirY) {
-            const len = Math.hypot(dirX, dirY);
-            p.facingX = dirX / len;
-            p.facingY = dirY / len;
+          const mag = Math.hypot(dirX, dirY);
+          if (mag > 0.05) {
+            const nx = dirX / mag;
+            const ny = dirY / mag;
+            const scale = hasAnalog ? Math.min(1, mag) : 1;
+            p.facingX = nx;
+            p.facingY = ny;
             const dribblePenalty = isOwner ? 0.92 : 1;
             const mentBoost = room.mentality[p.team] === 'attack' ? 1.05 : 1;
-            p.vx = (dirX / len) * p.speed * dribblePenalty * pressBoost * mentBoost;
-            p.vy = (dirY / len) * p.speed * dribblePenalty * pressBoost * mentBoost;
+            p.vx = nx * p.speed * scale * dribblePenalty * pressBoost * mentBoost;
+            p.vy = ny * p.speed * scale * dribblePenalty * pressBoost * mentBoost;
           } else {
             p.vx *= 0.72;
             p.vy *= 0.72;
@@ -774,7 +788,6 @@ setInterval(() => {
         }
       }
     } else if (owner.socketId) {
-      // Cướp bóng tự nhiên khi áp sát + pressing
       for (const opp of room.roster) {
         if (!opp.socketId || opp.team === owner.team) continue;
         const dOpp = Math.hypot(opp.x - owner.x, opp.y - owner.y);

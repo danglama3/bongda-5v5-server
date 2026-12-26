@@ -137,7 +137,14 @@ function switchPlayer(room, socket, current) {
 
   next.socketId = socket.id;
   socket.data.entityId = next.id;
-  socket.emit('joined', { entityId: next.id, team: next.team, num: next.num, roomId: room.id });
+  socket.emit('joined', {
+    entityId: next.id,
+    team: next.team,
+    requestedTeam: next.team,
+    switchedTeam: false,
+    num: next.num,
+    roomId: room.id
+  });
 }
 
 function resetPositions(room) {
@@ -169,29 +176,43 @@ function emitLobbyStatus(roomId) {
 io.on('connection', (socket) => {
   socket.on('joinRoom', ({ roomId, team }) => {
     roomId = (roomId || 'default').trim() || 'default';
+    const requestedTeam = team === 'red' ? 'red' : 'blue';
     if (!rooms[roomId]) createRoom(roomId);
     const room = rooms[roomId];
 
-    // Nếu đã có entity của socket này thì giữ lại
-    const existing = room.entities.find(e => e.socketId === socket.id);
-    if (existing) {
-      socket.join(roomId);
-      socket.data.roomId = roomId;
-      socket.data.entityId = existing.id;
-      socket.emit('joined', { entityId: existing.id, team: existing.team, num: existing.num, roomId });
-      emitLobbyStatus(roomId);
-      return;
+    // Giải phóng slot cũ nếu socket này đổi đội hoặc rejoin
+    room.entities.forEach(e => {
+      if (e.socketId === socket.id) {
+        e.socketId = null;
+        e.input = { up: false, down: false, left: false, right: false, kick: false, pass: false };
+      }
+    });
+
+    // Ưu tiên đúng đội được mời (ưu tiên tiền đạo/slot trống của đội đó)
+    let chosen = room.entities.find(p => p.team === requestedTeam && !p.socketId && p.role !== 'GK')
+      || room.entities.find(p => p.team === requestedTeam && !p.socketId);
+    let switchedTeam = false;
+
+    if (!chosen) {
+      chosen = room.entities.find(p => !p.socketId && p.role !== 'GK')
+        || room.entities.find(p => !p.socketId);
+      switchedTeam = Boolean(chosen);
     }
 
-    let chosen = room.entities.find(p => p.team === team && !p.socketId);
-    if (!chosen) chosen = room.entities.find(p => !p.socketId);
     if (!chosen) return socket.emit('roomFull');
 
     chosen.socketId = socket.id;
     socket.join(roomId);
     socket.data.roomId = roomId;
     socket.data.entityId = chosen.id;
-    socket.emit('joined', { entityId: chosen.id, team: chosen.team, num: chosen.num, roomId });
+    socket.emit('joined', {
+      entityId: chosen.id,
+      team: chosen.team,
+      requestedTeam,
+      switchedTeam,
+      num: chosen.num,
+      roomId
+    });
     emitLobbyStatus(roomId);
   });
 

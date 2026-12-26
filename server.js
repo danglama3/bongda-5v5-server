@@ -276,6 +276,25 @@ function startMatchIfReady(room) {
   io.to(room.id).emit('matchStart', { roomId: room.id });
 }
 
+// Kiểm tra khoảng cách từ đối thủ đến đoạn thẳng chuyền bóng (a -> b)
+function getLineClearance(room, ax, ay, bx, by, myTeam) {
+  const enemies = room.roster.filter(p => p.team !== myTeam);
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy || 1;
+  let minDist = Infinity;
+
+  for (const e of enemies) {
+    let t = ((e.x - ax) * dx + (e.y - ay) * dy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    const cx = ax + t * dx;
+    const cy = ay + t * dy;
+    const d = Math.hypot(e.x - cx, e.y - cy);
+    if (d < minDist) minDist = d;
+  }
+  return minDist;
+}
+
 function findPassTarget(room, passer) {
   const mates = room.roster.filter(p => p.team === passer.team && p.id !== passer.id);
   if (!mates.length) return null;
@@ -285,20 +304,31 @@ function findPassTarget(room, passer) {
   const hasDir = dirX !== 0 || dirY !== 0;
 
   let best = null;
-  let bestScore = Infinity;
+  let bestScore = -Infinity;
+
   for (const m of mates) {
     const dx = m.x - passer.x;
     const dy = m.y - passer.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 15) continue;
+    if (dist < 18) continue;
+
+    // 1. Độ thoáng đường chuyền (càng xa đối thủ càng tốt)
+    const clearance = getLineClearance(room, passer.x, passer.y, m.x, m.y, passer.team);
+    const openBonus = clearance > 38 ? 120 : clearance * 2;
+
+    // 2. Hướng bấm (nếu người chơi có giữ phím hướng)
+    let dirScore = 0;
     if (hasDir) {
       const len = Math.hypot(dirX, dirY);
       const dot = (dx / dist) * (dirX / len) + (dy / dist) * (dirY / len);
-      if (dot < 0.05) continue;
-      const score = dist / (dot + 0.35);
-      if (score < bestScore) { bestScore = score; best = m; }
-    } else if (dist < bestScore) {
-      bestScore = dist;
+      if (dot < -0.15) continue;
+      dirScore = dot * 150;
+    }
+
+    // 3. Điểm tổng hợp (ưu tiên thoáng + đúng hướng + cự ly hợp lý)
+    const score = openBonus + dirScore - dist * 0.25;
+    if (score > bestScore) {
+      bestScore = score;
       best = m;
     }
   }
@@ -584,12 +614,17 @@ setInterval(() => {
               ? Math.atan2(mate.y - ball.y, mate.x - ball.x)
               : Math.atan2(p.facingY, p.facingX);
             const dist = mate ? Math.hypot(mate.x - ball.x, mate.y - ball.y) : 220;
-            const isLob = dist > 260;
-            const spd = isLob ? 12.2 : Math.min(10.5, Math.max(7.2, dist * 0.032));
+
+            const isGKThrow = p.role === 'GK';
+            const isLob = isGKThrow || dist > 260;
+            const spd = isGKThrow
+              ? Math.min(13.5, Math.max(9.5, dist * 0.036))
+              : (isLob ? 12.2 : Math.min(10.8, Math.max(7.5, dist * 0.032)));
+
             ball.ownerId = null;
             ball.ownerTeam = null;
-            ball.stealCooldown = 0.18;
-            ball.curve = isLob ? (p.team === 'blue' ? -0.14 : 0.14) : 0;
+            ball.stealCooldown = 0.12;
+            ball.curve = isLob ? (p.team === 'blue' ? -0.12 : 0.12) : 0;
             ball.vx = Math.cos(ang) * spd;
             ball.vy = Math.sin(ang) * spd;
             ball.lastTouchTeam = p.team;
@@ -632,16 +667,16 @@ setInterval(() => {
         p.x = Math.max(FIELD_L + p.r, Math.min(FIELD_R - p.r, p.x + p.vx));
         p.y = Math.max(FIELD_T + p.r, Math.min(FIELD_B - p.r, p.y + p.vy));
       } else {
-        // Đồng đội giữ sơ đồ (không chạy bầy đàn tranh bóng)
         const dir = p.team === 'blue' ? 1 : -1;
         const mentShift = (MENT_OFFSET[room.mentality[p.team]] || 0) * dir;
         let tx = p.role === 'GK' ? p.homeX : Math.max(FIELD_L + 60, Math.min(FIELD_R - 60, p.homeX + mentShift));
         let ty = p.homeY;
 
         if (p.role === 'GK') {
-          ty = Math.max(GOAL_TOP + 14, Math.min(GOAL_BOTTOM - 14, ball.y));
+          // Thủ môn đứng im tại vị trí khung thành khi không có người cầm
+          tx = p.homeX;
+          ty = p.homeY;
         } else if (room.marking[p.team]) {
-          // Kèm người nhẹ theo trục Y của bóng
           ty += (ball.y - H / 2) * 0.12;
         }
 
@@ -669,18 +704,19 @@ setInterval(() => {
       }
     }
 
-    // Kiểm soát bóng: ưu tiên người thật; GK đứng yên có thể bắt nhẹ nếu bóng chạm khung thành
+    // Kiểm soát & cắt bóng tự nhiên khi chuyền trúng người chắn
     const owner = room.roster.find(p => p.id === ball.ownerId);
     if (!owner) {
       for (const p of room.roster) {
-        if (!p.socketId && p.role !== 'GK') continue;
         const dx = ball.x - p.x;
         const dy = ball.y - p.y;
         const d = Math.hypot(dx, dy);
-        if (d < p.r + ball.r + 6 && ball.stealCooldown <= 0) {
+        const isSameTeamRecent = p.team === ball.lastTouchTeam && ball.stealCooldown > 0;
+        if (d < p.r + ball.r + 4 && !isSameTeamRecent) {
           ball.ownerId = p.id;
           ball.ownerTeam = p.team;
           ball.curve = 0;
+          ball.stealCooldown = 0.22;
           ball.lastTouchTeam = p.team;
           break;
         }

@@ -85,6 +85,9 @@ function createRoom(roomId) {
         num: sp.num,
         homeX: sp.x,
         homeY: sp.y,
+        anchorX: sp.x,
+        anchorY: sp.y,
+        stayTimer: 0,
         x: sp.x,
         y: sp.y,
         vx: 0,
@@ -140,6 +143,9 @@ function applyFormation(room, team, forceSnap = false) {
       if (forceSnap || room.phase !== 'PLAY') {
         p.x = sp.x;
         p.y = sp.y;
+        p.anchorX = sp.x;
+        p.anchorY = sp.y;
+        p.stayTimer = 0;
         p.vx = 0;
         p.vy = 0;
       }
@@ -178,15 +184,22 @@ function emitJoined(room, socketId, player, switchedTeam = false, requestedTeam 
   });
 }
 
-function transferControl(room, socketId, fromPlayer, toPlayer) {
+function transferControl(room, socketId, fromPlayer, toPlayer, keepPositionSec = 1.6) {
   if (!fromPlayer || !toPlayer || fromPlayer.id === toPlayer.id) return;
   const carriedInput = { ...fromPlayer.input };
+
+  // Neo lại vị trí hiện tại để người vừa chuyền không bị kéo giật về vị trí cũ
   fromPlayer.socketId = null;
+  fromPlayer.anchorX = fromPlayer.x;
+  fromPlayer.anchorY = fromPlayer.y;
+  fromPlayer.stayTimer = keepPositionSec;
   fromPlayer.input = {
     up: false, down: false, left: false, right: false,
     pass: false, shotDD: false, shotZD: false, skill: false, tackle: false
   };
+
   toPlayer.socketId = socketId;
+  toPlayer.stayTimer = 0;
   toPlayer.input = carriedInput;
   emitJoined(room, socketId, toPlayer, false, toPlayer.team);
 }
@@ -229,6 +242,7 @@ function assignPlayerToTeam(room, socketId, team, requestedTeam, preferredRole =
   if (!target) return null;
 
   target.socketId = socketId;
+  target.stayTimer = 0;
   emitJoined(room, socketId, target, switchedTeam, requestedTeam || team);
   return target;
 }
@@ -250,7 +264,7 @@ function switchPlayerInTeam(room, socketId, includeGK = true) {
   const next = candidates[0];
   if (!next) return;
 
-  transferControl(room, socketId, current, next);
+  transferControl(room, socketId, current, next, 1.4);
 }
 
 function startMatchIfReady(room) {
@@ -366,7 +380,7 @@ io.on('connection', (socket) => {
     const gk = room.roster.find(p => p.team === current.team && p.role === 'GK');
     if (!gk || gk.socketId === socket.id) return;
 
-    transferControl(room, socket.id, current, gk);
+    transferControl(room, socket.id, current, gk, 1.4);
   });
 
   socket.on('setFormation', (formKey) => {
@@ -537,6 +551,7 @@ setInterval(() => {
       if (p.skillTimer > 0) p.skillTimer = Math.max(0, p.skillTimer - DT);
       if (p.skillCooldown > 0) p.skillCooldown = Math.max(0, p.skillCooldown - DT);
       if (p.tackleCooldown > 0) p.tackleCooldown = Math.max(0, p.tackleCooldown - DT);
+      if (p.stayTimer > 0) p.stayTimer = Math.max(0, p.stayTimer - DT);
 
       if (p.socketId) {
         const dirX = (p.input.right ? 1 : 0) - (p.input.left ? 1 : 0);
@@ -670,20 +685,28 @@ setInterval(() => {
         p.x = Math.max(FIELD_L + p.r, Math.min(FIELD_R - p.r, p.x + p.vx));
         p.y = Math.max(FIELD_T + p.r, Math.min(FIELD_B - p.r, p.y + p.vy));
       } else {
-        const dir = p.team === 'blue' ? 1 : -1;
-        const mentShift = (MENT_OFFSET[room.mentality[p.team]] || 0) * dir;
-        let tx = p.role === 'GK' ? p.homeX : Math.max(FIELD_L + 60, Math.min(FIELD_R - 60, p.homeX + mentShift));
-        let ty = p.homeY;
-
         if (p.role === 'GK') {
-          tx = p.homeX;
-          ty = p.homeY;
-        } else if (room.marking[p.team]) {
-          ty += (ball.y - H / 2) * 0.12;
+          p.x += (p.homeX - p.x) * 0.12;
+          p.y += (p.homeY - p.y) * 0.12;
+        } else if (p.stayTimer > 0) {
+          // Giữ nguyên vị trí mới sau khi chuyền, trượt quán tính nhẹ rồi đứng yên
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vx *= 0.75;
+          p.vy *= 0.75;
+          p.x = Math.max(FIELD_L + p.r, Math.min(FIELD_R - p.r, p.x));
+          p.y = Math.max(FIELD_T + p.r, Math.min(FIELD_B - p.r, p.y));
+        } else {
+          const dir = p.team === 'blue' ? 1 : -1;
+          const mentShift = (MENT_OFFSET[room.mentality[p.team]] || 0) * dir;
+          const tx = Math.max(FIELD_L + 60, Math.min(FIELD_R - 60, p.homeX + mentShift));
+          let ty = p.homeY;
+          if (room.marking[p.team]) {
+            ty += (ball.y - H / 2) * 0.12;
+          }
+          p.x += (tx - p.x) * 0.08;
+          p.y += (ty - p.y) * 0.08;
         }
-
-        p.x += (tx - p.x) * 0.08;
-        p.y += (ty - p.y) * 0.08;
         p.vx = 0;
         p.vy = 0;
       }
@@ -723,7 +746,7 @@ setInterval(() => {
           if (ball.passTargetId === p.id && ball.passerSocketId) {
             const passer = room.roster.find(e => e.socketId === ball.passerSocketId);
             if (passer && !p.socketId) {
-              transferControl(room, ball.passerSocketId, passer, p);
+              transferControl(room, ball.passerSocketId, passer, p, 1.6);
             }
           }
           ball.passerSocketId = null;

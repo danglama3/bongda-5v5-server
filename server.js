@@ -186,7 +186,7 @@ function emitJoined(room, socketId, player, switchedTeam = false, requestedTeam 
   });
 }
 
-function transferControl(room, socketId, fromPlayer, toPlayer, keepPositionSec = 1.6) {
+function transferControl(room, socketId, fromPlayer, toPlayer, keepPositionSec = 4.5) {
   if (!fromPlayer || !toPlayer || fromPlayer.id === toPlayer.id) return;
   const carriedInput = { ...fromPlayer.input };
 
@@ -259,7 +259,7 @@ function switchPlayerInTeam(room, socketId, includeGK = true) {
   const next = candidates[0];
   if (!next) return;
 
-  transferControl(room, socketId, current, next, 1.4);
+  transferControl(room, socketId, current, next, 4.5);
 }
 
 function startMatchIfReady(room) {
@@ -389,7 +389,7 @@ io.on('connection', (socket) => {
     const gk = room.roster.find(p => p.team === current.team && p.role === 'GK');
     if (!gk || gk.socketId === socket.id) return;
 
-    transferControl(room, socket.id, current, gk, 1.4);
+    transferControl(room, socket.id, current, gk, 4.5);
   });
 
   socket.on('setFormation', (formKey) => {
@@ -708,11 +708,14 @@ setInterval(() => {
         if (p.role === 'GK') {
           p.x += (p.homeX - p.x) * 0.12;
           p.y += (p.homeY - p.y) * 0.12;
+          p.vx = 0;
+          p.vy = 0;
         } else if (p.stayTimer > 0) {
+          // Giữ nguyên vị trí vừa chuyền, không ghi đè vx/vy = 0 trước khi trượt quán tính
           p.x += p.vx;
           p.y += p.vy;
-          p.vx *= 0.75;
-          p.vy *= 0.75;
+          p.vx *= 0.65;
+          p.vy *= 0.65;
           p.x = Math.max(FIELD_L + p.r, Math.min(FIELD_R - p.r, p.x));
           p.y = Math.max(FIELD_T + p.r, Math.min(FIELD_B - p.r, p.y));
         } else {
@@ -743,9 +746,9 @@ setInterval(() => {
 
           p.x += (tx - p.x) * 0.085;
           p.y += (ty - p.y) * 0.085;
+          p.vx = 0;
+          p.vy = 0;
         }
-        p.vx = 0;
-        p.vy = 0;
       }
     });
 
@@ -781,7 +784,7 @@ setInterval(() => {
           if (wasPassTarget && passerSocket) {
             const passer = room.roster.find(e => e.socketId === passerSocket);
             if (passer && !p.socketId) {
-              transferControl(room, passerSocket, passer, p, 1.6);
+              transferControl(room, passerSocket, passer, p, 4.5);
             }
           }
           break;

@@ -57,6 +57,7 @@ function createEmptyBall() {
     x: W / 2, y: H / 2, vx: 0, vy: 0, r: 9,
     ownerId: null, ownerTeam: null,
     passerSocketId: null, passTargetId: null,
+    lastPasserId: null, passLockTimer: 0,
     stealCooldown: 0, curve: 0, lastTouchTeam: null
   };
 }
@@ -249,7 +250,6 @@ function switchPlayerInTeam(room, socketId, includeGK = true) {
   const next = candidates[0];
   if (!next) return;
 
-  // Không chuyển bóng sang cầu thủ mới khi chỉ đổi người điều khiển
   transferControl(room, socketId, current, next);
 }
 
@@ -291,7 +291,6 @@ function getLineClearance(room, ax, ay, bx, by, myTeam) {
   return minDist;
 }
 
-// Chuyền 360 độ: chấm điểm mọi đồng đội quanh 360°, ưu tiên hướng đang bấm + độ thoáng
 function findPassTarget(room, passer) {
   const mates = room.roster.filter(p => p.team === passer.team && p.id !== passer.id);
   if (!mates.length) return null;
@@ -316,7 +315,7 @@ function findPassTarget(room, passer) {
     if (hasDir) {
       const len = Math.hypot(dirX, dirY);
       const dot = (dx / dist) * (dirX / len) + (dy / dist) * (dirY / len);
-      dirScore = (dot + 1) * 90; // 0..180 khắp 360 độ
+      dirScore = (dot + 1) * 90;
     }
 
     const score = openBonus + dirScore - dist * 0.22;
@@ -367,7 +366,6 @@ io.on('connection', (socket) => {
     const gk = room.roster.find(p => p.team === current.team && p.role === 'GK');
     if (!gk || gk.socketId === socket.id) return;
 
-    // Không chuyển bóng sang GK khi chỉ bấm cầm GK
     transferControl(room, socket.id, current, gk);
   });
 
@@ -515,7 +513,7 @@ const DT = 1 / TICK_RATE;
 setInterval(() => {
   Object.values(rooms).forEach(room => {
     const humans = room.roster.filter(p => Boolean(p.socketId));
-    if (humans.length === 0 || room.phase === 'LOBBY') {
+    if (humans.length === 0) {
       io.to(room.id).emit('state', packState(room));
       return;
     }
@@ -533,6 +531,7 @@ setInterval(() => {
 
     const ball = room.ball;
     if (ball.stealCooldown > 0) ball.stealCooldown = Math.max(0, ball.stealCooldown - DT);
+    if (ball.passLockTimer > 0) ball.passLockTimer = Math.max(0, ball.passLockTimer - DT);
 
     room.roster.forEach(p => {
       if (p.skillTimer > 0) p.skillTimer = Math.max(0, p.skillTimer - DT);
@@ -569,6 +568,8 @@ setInterval(() => {
             ball.ownerTeam = p.team;
             ball.passerSocketId = null;
             ball.passTargetId = null;
+            ball.lastPasserId = null;
+            ball.passLockTimer = 0;
             ball.stealCooldown = 0.3;
             ball.lastTouchTeam = p.team;
           }
@@ -603,13 +604,17 @@ setInterval(() => {
             const isLob = isGKThrow || dist > 260;
             const spd = isGKThrow
               ? Math.min(13.5, Math.max(9.5, dist * 0.036))
-              : (isLob ? 12.2 : Math.min(10.8, Math.max(7.5, dist * 0.032)));
+              : (isLob ? 12.2 : Math.min(10.8, Math.max(7.8, dist * 0.034)));
 
+            ball.x = p.x + Math.cos(ang) * (p.r + ball.r + 6);
+            ball.y = p.y + Math.sin(ang) * (p.r + ball.r + 6);
             ball.ownerId = null;
             ball.ownerTeam = null;
             ball.passerSocketId = p.socketId;
             ball.passTargetId = mate ? mate.id : null;
-            ball.stealCooldown = 0.12;
+            ball.lastPasserId = p.id;
+            ball.passLockTimer = 0.25;
+            ball.stealCooldown = 0.14;
             ball.curve = isLob ? (p.team === 'blue' ? -0.12 : 0.12) : 0;
             ball.vx = Math.cos(ang) * spd;
             ball.vy = Math.sin(ang) * spd;
@@ -623,10 +628,14 @@ setInterval(() => {
             const goalX = p.team === 'blue' ? FIELD_R : FIELD_L;
             const goalY = H / 2 + (dirY || (Math.random() - 0.5) * 0.8) * (GOAL_H * 0.36);
             const ang = Math.atan2(goalY - ball.y, goalX - ball.x);
+            ball.x = p.x + Math.cos(ang) * (p.r + ball.r + 6);
+            ball.y = p.y + Math.sin(ang) * (p.r + ball.r + 6);
             ball.ownerId = null;
             ball.ownerTeam = null;
             ball.passerSocketId = null;
             ball.passTargetId = null;
+            ball.lastPasserId = p.id;
+            ball.passLockTimer = 0.18;
             ball.stealCooldown = 0.18;
             ball.curve = 0;
             ball.vx = Math.cos(ang) * 14.5;
@@ -641,10 +650,14 @@ setInterval(() => {
             const goalX = p.team === 'blue' ? FIELD_R : FIELD_L;
             const farSide = ball.y < H / 2 ? GOAL_BOTTOM - 16 : GOAL_TOP + 16;
             const ang = Math.atan2(farSide - ball.y, goalX - ball.x);
+            ball.x = p.x + Math.cos(ang) * (p.r + ball.r + 6);
+            ball.y = p.y + Math.sin(ang) * (p.r + ball.r + 6);
             ball.ownerId = null;
             ball.ownerTeam = null;
             ball.passerSocketId = null;
             ball.passTargetId = null;
+            ball.lastPasserId = p.id;
+            ball.passLockTimer = 0.18;
             ball.stealCooldown = 0.18;
             ball.curve = ball.y < H / 2 ? -0.35 : 0.35;
             ball.vx = Math.cos(ang) * 12.2;
@@ -695,6 +708,7 @@ setInterval(() => {
     const owner = room.roster.find(p => p.id === ball.ownerId);
     if (!owner) {
       for (const p of room.roster) {
+        if (p.id === ball.lastPasserId && ball.passLockTimer > 0) continue;
         const dx = ball.x - p.x;
         const dy = ball.y - p.y;
         const d = Math.hypot(dx, dy);
@@ -706,7 +720,6 @@ setInterval(() => {
           ball.stealCooldown = 0.22;
           ball.lastTouchTeam = p.team;
 
-          // Chuyền tới ai thì tự chuyển điều khiển sang người đó
           if (ball.passTargetId === p.id && ball.passerSocketId) {
             const passer = room.roster.find(e => e.socketId === ball.passerSocketId);
             if (passer && !p.socketId) {
@@ -715,6 +728,8 @@ setInterval(() => {
           }
           ball.passerSocketId = null;
           ball.passTargetId = null;
+          ball.lastPasserId = null;
+          ball.passLockTimer = 0;
           break;
         }
       }
@@ -727,6 +742,8 @@ setInterval(() => {
           ball.ownerTeam = opp.team;
           ball.passerSocketId = null;
           ball.passTargetId = null;
+          ball.lastPasserId = null;
+          ball.passLockTimer = 0;
           ball.stealCooldown = 0.25;
           ball.lastTouchTeam = opp.team;
           break;
@@ -769,7 +786,7 @@ setInterval(() => {
 
     if (ball.x - ball.r < FIELD_L) {
       if (ball.y > GOAL_TOP && ball.y < GOAL_BOTTOM) {
-        room.score.red++;
+        if (room.phase === 'PLAY') room.score.red++;
         room.phase = 'GOAL';
         room.setPieceText = 'VÀOOO! ĐỘI ĐỎ GHI BÀN';
         room.pauseTimer = 1.6;
@@ -780,7 +797,7 @@ setInterval(() => {
       }
     } else if (ball.x + ball.r > FIELD_R) {
       if (ball.y > GOAL_TOP && ball.y < GOAL_BOTTOM) {
-        room.score.blue++;
+        if (room.phase === 'PLAY') room.score.blue++;
         room.phase = 'GOAL';
         room.setPieceText = 'VÀOOO! ĐỘI XANH GHI BÀN';
         room.pauseTimer = 1.6;

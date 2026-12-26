@@ -75,10 +75,12 @@ function createRoom(roomId) {
     ball: { x: W / 2, y: H / 2, vx: 0, vy: 0, r: 9, lastTouchTeam: null },
     score: { blue: 0, red: 0 },
     mentality: { blue: 'balance', red: 'balance' },
-    phase: 'PLAY',
-    setPieceText: '',
+    phase: 'LOBBY',
+    setPieceText: 'Chờ đủ 2 người bấm Đồng ý chơi',
     pauseTimer: 0,
-    stuckTimer: 0
+    stuckTimer: 0,
+    readySockets: new Set(),
+    matchStarted: false
   };
   return rooms[roomId];
 }
@@ -153,11 +155,33 @@ function resetPositions(room) {
   room.stuckTimer = 0;
 }
 
+function emitLobbyStatus(roomId) {
+  const room = rooms[roomId];
+  if (!room) return;
+  const connectedCount = io.sockets.adapter.rooms.get(roomId)?.size || 0;
+  io.to(roomId).emit('lobbyStatus', {
+    readyCount: room.readySockets.size,
+    needed: 2,
+    connectedCount
+  });
+}
+
 io.on('connection', (socket) => {
   socket.on('joinRoom', ({ roomId, team }) => {
     roomId = (roomId || 'default').trim() || 'default';
     if (!rooms[roomId]) createRoom(roomId);
     const room = rooms[roomId];
+
+    // Nếu đã có entity của socket này thì giữ lại
+    const existing = room.entities.find(e => e.socketId === socket.id);
+    if (existing) {
+      socket.join(roomId);
+      socket.data.roomId = roomId;
+      socket.data.entityId = existing.id;
+      socket.emit('joined', { entityId: existing.id, team: existing.team, num: existing.num, roomId });
+      emitLobbyStatus(roomId);
+      return;
+    }
 
     let chosen = room.entities.find(p => p.team === team && !p.socketId);
     if (!chosen) chosen = room.entities.find(p => !p.socketId);
@@ -168,6 +192,27 @@ io.on('connection', (socket) => {
     socket.data.roomId = roomId;
     socket.data.entityId = chosen.id;
     socket.emit('joined', { entityId: chosen.id, team: chosen.team, num: chosen.num, roomId });
+    emitLobbyStatus(roomId);
+  });
+
+  socket.on('readyMatch', () => {
+    const roomId = socket.data.roomId;
+    const room = rooms[roomId];
+    if (!room) return;
+
+    room.readySockets.add(socket.id);
+    emitLobbyStatus(roomId);
+
+    if (room.readySockets.size >= 2 && !room.matchStarted) {
+      room.matchStarted = true;
+      room.score = { blue: 0, red: 0 };
+      room.mentality = { blue: 'balance', red: 'balance' };
+      room.phase = 'PLAY';
+      room.setPieceText = 'GHÉP TRẬN THÀNH CÔNG! BẮT ĐẦU';
+      room.pauseTimer = 1.2;
+      resetPositions(room);
+      io.to(roomId).emit('matchStart', { roomId });
+    }
   });
 
   socket.on('input', (input) => {
@@ -211,13 +256,21 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    const room = rooms[socket.data.roomId];
+    const roomId = socket.data.roomId;
+    const room = rooms[roomId];
     if (!room) return;
+
+    room.readySockets.delete(socket.id);
+    if (room.readySockets.size < 2) {
+      room.matchStarted = false;
+    }
+
     const p = room.entities.find(e => e.id === socket.data.entityId);
     if (p) {
       p.socketId = null;
       p.input = { up: false, down: false, left: false, right: false, kick: false, pass: false };
     }
+    emitLobbyStatus(roomId);
   });
 });
 
@@ -239,7 +292,6 @@ setInterval(() => {
 
     const ball = room.ball;
 
-    // Chọn 1 bot gần bóng nhất mỗi đội để áp sát (tránh chụm 1 cục)
     const chaser = { blue: null, red: null };
     ['blue', 'red'].forEach(team => {
       const bots = room.entities.filter(e => e.team === team && !e.socketId && e.role !== 'GK');
@@ -247,7 +299,6 @@ setInterval(() => {
       if (bots[0]) chaser[team] = bots[0].id;
     });
 
-    // Chống bóng kẹt góc chết
     const nearCorner =
       (ball.x < FIELD_L + 38 || ball.x > FIELD_R - 38) &&
       (ball.y < FIELD_T + 38 || ball.y > FIELD_B - 38);
@@ -428,7 +479,8 @@ function packState(room) {
     score: room.score,
     mentality: room.mentality,
     phase: room.phase,
-    setPieceText: room.setPieceText
+    setPieceText: room.setPieceText,
+    readyCount: room.readySockets.size
   };
 }
 

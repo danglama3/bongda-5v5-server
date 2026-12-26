@@ -188,7 +188,6 @@ function transferControl(room, socketId, fromPlayer, toPlayer, keepPositionSec =
   if (!fromPlayer || !toPlayer || fromPlayer.id === toPlayer.id) return;
   const carriedInput = { ...fromPlayer.input };
 
-  // Neo lại vị trí hiện tại để người vừa chuyền không bị kéo giật về vị trí cũ
   fromPlayer.socketId = null;
   fromPlayer.anchorX = fromPlayer.x;
   fromPlayer.anchorY = fromPlayer.y;
@@ -689,7 +688,6 @@ setInterval(() => {
           p.x += (p.homeX - p.x) * 0.12;
           p.y += (p.homeY - p.y) * 0.12;
         } else if (p.stayTimer > 0) {
-          // Giữ nguyên vị trí mới sau khi chuyền, trượt quán tính nhẹ rồi đứng yên
           p.x += p.vx;
           p.y += p.vy;
           p.vx *= 0.75;
@@ -698,14 +696,32 @@ setInterval(() => {
           p.y = Math.max(FIELD_T + p.r, Math.min(FIELD_B - p.r, p.y));
         } else {
           const dir = p.team === 'blue' ? 1 : -1;
-          const mentShift = (MENT_OFFSET[room.mentality[p.team]] || 0) * dir;
-          const tx = Math.max(FIELD_L + 60, Math.min(FIELD_R - 60, p.homeX + mentShift));
-          let ty = p.homeY;
-          if (room.marking[p.team]) {
-            ty += (ball.y - H / 2) * 0.12;
+          const ment = room.mentality[p.team] || 'balance';
+          const mentShift = (MENT_OFFSET[ment] || 0) * dir;
+          const teamHasBall = ball.ownerTeam === p.team;
+          const ballInOppHalf = p.team === 'blue' ? ball.x > W / 2 : ball.x < W / 2;
+
+          let supportShift = 0;
+          if (teamHasBall || ballInOppHalf) {
+            if (p.role === 'FWD') supportShift = 185 * dir;
+            else if (p.role === 'MID') supportShift = 145 * dir;
+            else if (p.role === 'DEF' && ment === 'attack') supportShift = 110 * dir;
           }
-          p.x += (tx - p.x) * 0.08;
-          p.y += (ty - p.y) * 0.08;
+          if (room.pressing[p.team] && !teamHasBall) {
+            supportShift += 70 * dir;
+          }
+
+          const rawTx = p.homeX + mentShift + supportShift;
+          const tx = Math.max(FIELD_L + 60, Math.min(FIELD_R - 60, rawTx));
+
+          let ty = p.homeY + (ball.y - H / 2) * (teamHasBall ? 0.18 : 0.1);
+          if (room.marking[p.team] && !teamHasBall) {
+            ty += (ball.y - H / 2) * 0.08;
+          }
+          ty = Math.max(FIELD_T + 36, Math.min(FIELD_B - 36, ty));
+
+          p.x += (tx - p.x) * 0.085;
+          p.y += (ty - p.y) * 0.085;
         }
         p.vx = 0;
         p.vy = 0;
